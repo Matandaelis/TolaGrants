@@ -50,11 +50,13 @@ python manage.py makemigrations --check --dry-run
 
 Use a fresh database and back it up regularly. Set `DJANGO_DEBUG=0`, a new random `DJANGO_SECRET_KEY` of at least 50 characters, `DJANGO_ALLOWED_HOSTS`, and optional `DJANGO_TIME_ZONE`. Never reuse the legacy secret. Serve behind HTTPS and configure rate limiting on login at the reverse proxy. Do not enable forwarded-proto trust unless your trusted proxy strips client-supplied headers.
 
-Runtime packages are pinned in `requirements.lock`. Run `python manage.py migrate`, `python manage.py collectstatic --noinput`, then `gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 2`. SQLite is suitable for a small single-instance deployment. For concurrent teams install `.[postgres]` and set POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST and POSTGRES_PORT. PostgreSQL integration is not yet exercised by the local SQLite test suite.
+Runtime packages are pinned in `requirements.lock`. Run `python manage.py migrate`, `python manage.py collectstatic --noinput`, then `gunicorn config.wsgi:application --bind 127.0.0.1:8000 --workers 2`. SQLite is suitable for a small single-instance deployment. For concurrent teams set `DATABASE_URL` (for example from the Vercel Neon integration) or POSTGRES_DB, POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_HOST and POSTGRES_PORT. PostgreSQL integration is not yet exercised by the local SQLite test suite.
+
+Vercel deploys the app from `modern/` with zero configuration: it reads `pyproject.toml`, runs `collectstatic`, and serves the WSGI app from `config/wsgi.py`. Set `DJANGO_DEBUG=0` and a random `DJANGO_SECRET_KEY`, connect Postgres (the Neon integration provides `DATABASE_URL`), and run `python manage.py migrate` against that database. When the `VERCEL` system variable is present, the Vercel preview and production hosts are added to `ALLOWED_HOSTS` and `CSRF_TRUSTED_ORIGINS`, and forwarded HTTPS is trusted because Vercel's edge proxy sets it.
 
 Build from the repository root using `docker build -t tola-grants modern`. Mount a writable `/data` volume for SQLite and pass the production environment. Run migrations and collectstatic before starting the service. Production TLS, backups, mail delivery, password-reset email configuration and public hosting are deployment responsibilities; this guide covers local setup.
 
-HTMX 2.0.11 is vendored under its BSD 2-Clause license. The core application has only Django, WhiteNoise and Gunicorn as direct runtime dependencies.
+HTMX 2.0.11 is vendored under its BSD 2-Clause license. The core application has only Django, WhiteNoise, Gunicorn and psycopg as direct runtime dependencies.
 
 ## Programs
 
