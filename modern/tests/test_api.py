@@ -14,6 +14,8 @@ from grants.models import (
     Observation,
     Organization,
     Program,
+    ProgramFunding,
+    ProgramReport,
 )
 
 pytestmark = pytest.mark.django_db
@@ -57,6 +59,34 @@ def make_report(grant, user, **overrides):
     }
     data.update(overrides)
     return DonorReport.objects.create(**data)
+
+
+def make_program(organization, **overrides):
+    data = {
+        "organization": organization,
+        "title": "Clean water",
+        "start_date": date(2026, 1, 1),
+        "end_date": date(2026, 12, 31),
+        "amount": "20000.00",
+        "currency": "USD",
+    }
+    data.update(overrides)
+    return Program.objects.create(**data)
+
+
+def make_grant(organization, donor, reference, **overrides):
+    data = {
+        "organization": organization,
+        "donor": donor,
+        "title": f"Grant {reference}",
+        "reference": reference,
+        "amount": "3000.00",
+        "currency": "USD",
+        "start_date": date(2026, 1, 1),
+        "end_date": date(2026, 12, 31),
+    }
+    data.update(overrides)
+    return Grant.objects.create(**data)
 
 
 def test_api_requires_authentication(api):
@@ -393,3 +423,145 @@ def test_report_filters(owner_api, workspace):
     assert owner_api.get("/api/reports/?finalized=true").data["count"] == 1
     assert owner_api.get("/api/reports/?finalized=false").data["count"] == 1
     assert owner_api.get(f"/api/reports/?grant={grant.pk}").data["count"] == 2
+
+
+def test_program_funding_endpoints(owner_api, workspace):
+    _user, org, donor, grant = workspace
+    program = make_program(org)
+    other_program = make_program(org, title="Nutrition")
+    second_grant = make_grant(org, donor, "GR-2")
+
+    created = owner_api.post(
+        "/api/program-funding/",
+        {"program": program.pk, "grant": grant.pk, "amount": "1200.00"},
+        format="json",
+    )
+    assert created.status_code == 201
+    assert created.data["currency"] == "USD"
+    assert created.data["grant_title"] == grant.title
+    assert created.data["donor_name"] == donor.name
+    funding_id = created.data["id"]
+
+    duplicate = owner_api.post(
+        "/api/program-funding/",
+        {"program": program.pk, "grant": grant.pk, "amount": "50.00"},
+        format="json",
+    )
+    assert duplicate.status_code == 400
+
+    negative = owner_api.post(
+        "/api/program-funding/",
+        {"program": other_program.pk, "grant": second_grant.pk, "amount": "-5.00"},
+        format="json",
+    )
+    assert negative.status_code == 400
+
+    assert owner_api.get(f"/api/program-funding/?program={program.pk}").data["count"] == 1
+    assert owner_api.get(f"/api/program-funding/?program={other_program.pk}").data["count"] == 0
+    assert owner_api.get(f"/api/program-funding/?grant={grant.pk}").data["count"] == 1
+    assert owner_api.get("/api/program-funding/?q=Community").data["count"] == 1
+
+    updated = owner_api.patch(
+        f"/api/program-funding/{funding_id}/", {"amount": "1500.50"}, format="json"
+    )
+    assert updated.status_code == 200
+    assert updated.data["amount"] == "1500.50"
+
+    assert (
+        owner_api.patch(
+            f"/api/program-funding/{funding_id}/", {"program": other_program.pk}, format="json"
+        ).status_code
+        == 400
+    )
+    assert (
+        owner_api.patch(
+            f"/api/program-funding/{funding_id}/", {"grant": second_grant.pk}, format="json"
+        ).status_code
+        == 400
+    )
+
+    assert owner_api.delete(f"/api/program-funding/{funding_id}/").status_code == 204
+    assert not ProgramFunding.objects.filter(pk=funding_id).exists()
+
+
+def test_program_funding_rules_and_access(api, owner_api, workspace, django_user_model):
+    user, org, donor, grant = workspace
+    program = make_program(org)
+
+    other_org = Organization.objects.create(name="Other org")
+    Membership.objects.create(user=user, organization=other_org, role="owner")
+    other_donor = Donor.objects.create(organization=other_org, name="Elsewhere donor")
+    other_grant = make_grant(other_org, other_donor, "GR-OTHER")
+    cross_org = owner_api.post(
+        "/api/program-funding/",
+        {"program": program.pk, "grant": other_grant.pk, "amount": "100.00"},
+        format="json",
+    )
+    assert cross_org.status_code == 400
+
+    eur_grant = make_grant(org, donor, "GR-EUR", currency="EUR")
+    mismatch = owner_api.post(
+        "/api/program-funding/",
+        {"program": program.pk, "grant": eur_grant.pk, "amount": "100.00"},
+        format="json",
+    )
+    assert mismatch.status_code == 400
+
+    other_program = make_program(other_org, title="Other program")
+    private = ProgramFunding.objects.create(program=other_program, grant=other_grant, amount=10)
+    assert owner_api.get(f"/api/program-funding/{private.pk}/").status_code == 200
+
+    outsider_org = Organization.objects.create(name="Outsider org")
+    outsider_donor = Donor.objects.create(organization=outsider_org, name="Outsider donor")
+    outsider_grant = make_grant(outsider_org, outsider_donor, "GR-OUT")
+    outsider_program = make_program(outsider_org, title="Outsider program")
+    hidden = ProgramFunding.objects.create(
+        program=outsider_program, grant=outsider_grant, amount=10
+    )
+    assert owner_api.get(f"/api/program-funding/{hidden.pk}/").status_code == 404
+
+    funding = ProgramFunding.objects.create(program=program, grant=grant, amount=10)
+    assert owner_api.get("/api/program-funding/").data["count"] == 2
+
+    viewer = django_user_model.objects.create_user(username="viewer", password="viewer-pass-12345")
+    Membership.objects.create(user=viewer, organization=org, role="viewer")
+    api.force_login(viewer)
+    assert api.get("/api/program-funding/").data["count"] == 1
+    assert api.get(f"/api/program-funding/{funding.pk}/").status_code == 200
+    assert (
+        api.post(
+            "/api/program-funding/",
+            {"program": program.pk, "grant": grant.pk, "amount": "1.00"},
+            format="json",
+        ).status_code
+        == 403
+    )
+    assert (
+        api.patch(
+            f"/api/program-funding/{funding.pk}/", {"amount": "1.00"}, format="json"
+        ).status_code
+        == 403
+    )
+    assert api.delete(f"/api/program-funding/{funding.pk}/").status_code == 403
+
+
+def test_program_funding_delete_protects_scheduled_reports(owner_api, workspace):
+    _user, org, donor, grant = workspace
+    program = make_program(org)
+    funding = ProgramFunding.objects.create(program=program, grant=grant, amount=1000)
+    ProgramReport.objects.create(
+        program=program,
+        donor=donor,
+        start=date(2026, 1, 1),
+        end=date(2026, 6, 30),
+        due=date(2026, 7, 31),
+    )
+
+    blocked = owner_api.delete(f"/api/program-funding/{funding.pk}/")
+    assert blocked.status_code == 400
+    assert ProgramFunding.objects.filter(pk=funding.pk).exists()
+
+    second_grant = make_grant(org, donor, "GR-2")
+    second_funding = ProgramFunding.objects.create(program=program, grant=second_grant, amount=500)
+    assert owner_api.delete(f"/api/program-funding/{funding.pk}/").status_code == 204
+    assert owner_api.delete(f"/api/program-funding/{second_funding.pk}/").status_code == 400

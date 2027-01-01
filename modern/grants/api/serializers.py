@@ -14,6 +14,7 @@ from grants.models import (
     Observation,
     Organization,
     Program,
+    ProgramFunding,
 )
 
 from .access import edit_membership, member_organization_ids
@@ -315,3 +316,48 @@ class ProgramSerializer(OrganizationOwnedSerializer):
             "updated_at",
         ]
         read_only_fields = ["created_at", "updated_at"]
+
+
+class ProgramFundingSerializer(ValidatedModelSerializer):
+    """Links a grant to a program; both must belong to a workspace the caller can edit."""
+
+    grant_title = serializers.CharField(source="grant.title", read_only=True)
+    donor_name = serializers.CharField(source="grant.donor.name", read_only=True)
+    currency = serializers.CharField(source="program.currency", read_only=True)
+
+    class Meta:
+        model = ProgramFunding
+        fields = [
+            "id",
+            "program",
+            "grant",
+            "amount",
+            "currency",
+            "grant_title",
+            "donor_name",
+        ]
+        read_only_fields = ["currency", "grant_title", "donor_name"]
+
+    def get_fields(self) -> dict:
+        fields = super().get_fields()
+        user = request_user(self)
+        if user is not None:
+            fields["program"].queryset = Program.objects.filter(
+                organization__in=member_organization_ids(user)
+            )
+            fields["grant"].queryset = Grant.objects.filter(
+                organization__in=member_organization_ids(user)
+            )
+        return fields
+
+    def validate_program(self, program: Program) -> Program:
+        if self.instance is not None and self.instance.program_id != program.pk:
+            raise serializers.ValidationError({"program": "Program cannot be changed."})
+        self.require_edit_access(program.organization_id)
+        return program
+
+    def validate_grant(self, grant: Grant) -> Grant:
+        if self.instance is not None and self.instance.grant_id != grant.pk:
+            raise serializers.ValidationError({"grant": "Grant cannot be changed."})
+        self.require_edit_access(grant.organization_id)
+        return grant

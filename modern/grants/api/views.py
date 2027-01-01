@@ -24,6 +24,7 @@ from grants.models import (
     Observation,
     Organization,
     Program,
+    ProgramFunding,
 )
 from grants.services import grant_spent, kpi_summary, report_snapshot
 
@@ -36,6 +37,7 @@ from .serializers import (
     KPISerializer,
     ObservationSerializer,
     OrganizationSerializer,
+    ProgramFundingSerializer,
     ProgramSerializer,
 )
 
@@ -206,6 +208,34 @@ class ProgramViewSet(OrgScopedViewSet):
     queryset = Program.objects.select_related("organization")
     query_filters = {"organization": "organization_id", "status": "status"}
     search_fields = ("title",)
+
+
+class ProgramFundingViewSet(OrgScopedViewSet):
+    serializer_class = ProgramFundingSerializer
+    queryset = ProgramFunding.objects.select_related("program", "grant", "grant__donor").order_by(
+        "program_id", "pk"
+    )
+    org_path = "program__organization"
+    query_filters = {"program": "program_id", "grant": "grant_id"}
+    search_fields = ("grant__title", "grant__reference", "grant__donor__name")
+
+    def perform_destroy(self, instance: ProgramFunding) -> None:
+        donor_id = instance.grant.donor_id
+        donor_still_funded = (
+            instance.program.funding.filter(grant__donor_id=donor_id)
+            .exclude(pk=instance.pk)
+            .exists()
+        )
+        if not donor_still_funded and instance.program.deadlines.filter(donor_id=donor_id).exists():
+            raise ValidationError(
+                {
+                    "detail": (
+                        "This donor has scheduled reports for this program. "
+                        "Remove them before unlinking its only funding grant."
+                    )
+                }
+            )
+        super().perform_destroy(instance)
 
 
 @api_view(["GET"])
