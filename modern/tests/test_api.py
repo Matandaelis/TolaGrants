@@ -6,6 +6,7 @@ from rest_framework.test import APIClient
 
 from grants.models import (
     KPI,
+    ApiToken,
     Donor,
     DonorReport,
     Expense,
@@ -565,3 +566,125 @@ def test_program_funding_delete_protects_scheduled_reports(owner_api, workspace)
     second_funding = ProgramFunding.objects.create(program=program, grant=second_grant, amount=500)
     assert owner_api.delete(f"/api/program-funding/{funding.pk}/").status_code == 204
     assert owner_api.delete(f"/api/program-funding/{second_funding.pk}/").status_code == 400
+
+
+def test_api_token_lifecycle(owner_api, workspace):
+    user, org, _donor, _grant = workspace
+    created = owner_api.post("/api/tokens/", {"name": "CI import"}, format="json")
+    assert created.status_code == 201
+    raw = created.data["token"]
+    token_id = created.data["id"]
+    assert raw.startswith("tola_")
+    assert created.data["name"] == "CI import"
+
+    token = ApiToken.objects.get(pk=token_id)
+    assert token.user == user
+    assert token.prefix == raw.split("_")[1]
+    assert raw not in token.token_hash
+    assert len(token.token_hash) == 64
+
+    listing = owner_api.get("/api/tokens/")
+    assert listing.status_code == 200
+    assert [row["id"] for row in listing.data["results"]] == [token_id]
+    assert "token" not in listing.data["results"][0]
+
+    api = APIClient()
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+    grants = api.get("/api/grants/")
+    assert grants.status_code == 200
+    assert grants.data["count"] == 1
+    assert api.get("/api/me/").data["username"] == user.username
+    created_donor = api.post("/api/donors/", {"organization": org.pk, "name": "Via token"})
+    assert created_donor.status_code == 201
+    token.refresh_from_db()
+    assert token.last_used_at is not None
+
+    # Token management needs a password or browser session.
+    second = api.post("/api/tokens/", {"name": "Shadow"}, format="json")
+    assert second.status_code == 403
+    assert api.delete(f"/api/tokens/{token_id}/").status_code == 403
+
+    assert owner_api.delete(f"/api/tokens/{token_id}/").status_code == 204
+    assert not ApiToken.objects.filter(pk=token_id).exists()
+    assert api.get("/api/grants/").status_code == 401
+
+
+def test_api_token_keeps_role_and_tenant_boundaries(api, workspace, django_user_model):
+    user, org, _donor, _grant = workspace
+    api.force_login(user)
+    owner_raw = api.post("/api/tokens/", {"name": "Owner CLI"}, format="json").data["token"]
+    owner_token = ApiToken.objects.get(user=user)
+
+    viewer = django_user_model.objects.create_user(username="viewer", password="viewer-pass-12345")
+    Membership.objects.create(user=viewer, organization=org, role="viewer")
+    viewer_client = APIClient()
+    viewer_client.force_login(viewer)
+    viewer_raw = viewer_client.post("/api/tokens/", {"name": "Viewer CLI"}, format="json").data[
+        "token"
+    ]
+    viewer_client.logout()
+    viewer_client.credentials(HTTP_AUTHORIZATION=f"Bearer {viewer_raw}")
+    assert viewer_client.get("/api/grants/").data["count"] == 1
+    assert (
+        viewer_client.post("/api/donors/", {"organization": org.pk, "name": "No"}).status_code
+        == 403
+    )
+
+    outsider = django_user_model.objects.create_user(
+        username="outsider", password="outsider-pass-12345"
+    )
+    outsider_client = APIClient()
+    outsider_client.force_login(outsider)
+    outsider_raw = outsider_client.post(
+        "/api/tokens/", {"name": "Outsider CLI"}, format="json"
+    ).data["token"]
+    outsider_client.logout()
+    outsider_client.credentials(HTTP_AUTHORIZATION=f"Bearer {outsider_raw}")
+    assert outsider_client.get("/api/grants/").data["count"] == 0
+    assert outsider_client.get("/api/organizations/").data["count"] == 0
+    assert outsider_client.get("/api/tokens/").data["count"] == 1
+    assert outsider_client.delete(f"/api/tokens/{owner_token.pk}/").status_code == 403
+
+    outsider_session = APIClient()
+    outsider_session.force_login(outsider)
+    assert outsider_session.delete(f"/api/tokens/{owner_token.pk}/").status_code == 404
+    assert ApiToken.objects.filter(pk=owner_token.pk).exists()
+
+    owner_client = APIClient()
+    owner_client.credentials(HTTP_AUTHORIZATION=f"Bearer {owner_raw}")
+    assert owner_client.get("/api/tokens/").data["count"] == 1
+    assert owner_client.get(f"/api/tokens/{owner_token.pk}/").status_code == 200
+    assert owner_client.delete(f"/api/tokens/{owner_token.pk}/").status_code == 403
+
+    owner_session = APIClient()
+    owner_session.force_login(user)
+    viewer_token = ApiToken.objects.get(user=viewer)
+    assert owner_session.delete(f"/api/tokens/{viewer_token.pk}/").status_code == 404
+    assert ApiToken.objects.filter(pk=viewer_token.pk).exists()
+
+
+def test_api_token_rejects_bad_credentials_and_inactive_users(api, workspace):
+    user, _org, _donor, _grant = workspace
+    api.force_login(user)
+    raw = api.post("/api/tokens/", {"name": "CLI"}, format="json").data["token"]
+    api.logout()
+
+    prefix, secret = raw.rsplit("_", 1)
+    bad_headers = [
+        "Bearer",
+        "Bearer not-a-token",
+        f"Bearer {raw[:18]}",
+        f"Bearer {prefix}_wrong-secret",
+        f"Bearer tola_00000000_{secret}",
+        f"Bearer tola {prefix} {secret}",
+        f"Token {raw}",
+    ]
+    for header in bad_headers:
+        response = api.get("/api/grants/", HTTP_AUTHORIZATION=header)
+        assert response.status_code == 401, header
+
+    api.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+    assert api.get("/api/grants/").status_code == 200
+    user.is_active = False
+    user.save(update_fields=["is_active"])
+    assert api.get("/api/grants/").status_code == 401

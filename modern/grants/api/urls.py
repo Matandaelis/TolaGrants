@@ -13,6 +13,7 @@ router.register("expenses", views.ExpenseViewSet, basename="expense")
 router.register("reports", views.DonorReportViewSet, basename="report")
 router.register("programs", views.ProgramViewSet, basename="program")
 router.register("program-funding", views.ProgramFundingViewSet, basename="program-funding")
+router.register("tokens", views.ApiTokenViewSet, basename="token")
 
 urlpatterns = [
     path("me/", views.me, name="api_me"),

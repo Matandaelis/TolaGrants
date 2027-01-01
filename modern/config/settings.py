@@ -142,6 +142,7 @@ if os.getenv("VERCEL") or os.getenv("DJANGO_TRUST_PROXY_PROTO") == "1":
 
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        "grants.api.authentication.ApiTokenAuthentication",
         "rest_framework.authentication.BasicAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],

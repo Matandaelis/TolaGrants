@@ -1,11 +1,13 @@
 """Organization-scoped grants and dated outcomes. No external services required."""
 
+import hashlib
+import secrets
 from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, RegexValidator
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 
@@ -377,3 +379,43 @@ class ProgramReport(models.Model):
             raise ValidationError("Finalized report.")
         self.full_clean()
         super().save(*args, **kwargs)
+
+
+def hash_api_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class ApiToken(models.Model):
+    """Personal bearer token; only the SHA-256 hash is stored, shown once at creation."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="api_tokens"
+    )
+    name = models.CharField(max_length=100)
+    prefix = models.CharField(max_length=8, unique=True)
+    token_hash = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+
+    def __str__(self) -> str:
+        return f"{self.name} ({self.user})"
+
+    @classmethod
+    def issue(cls, user: object, name: str) -> tuple["ApiToken", str]:
+        for _ in range(10):
+            prefix = secrets.token_hex(4)
+            if cls.objects.filter(prefix=prefix).exists():
+                continue
+            raw = f"tola_{prefix}_{secrets.token_urlsafe(32)}"
+            try:
+                with transaction.atomic():
+                    token = cls.objects.create(
+                        user=user, name=name, prefix=prefix, token_hash=hash_api_token(raw)
+                    )
+            except IntegrityError:
+                continue
+            return token, raw
+        raise RuntimeError("Could not allocate a unique API token prefix.")

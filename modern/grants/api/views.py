@@ -8,7 +8,7 @@ from django.db.models import ProtectedError, Q
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import viewsets
+from rest_framework import mixins, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAuthenticated
@@ -16,6 +16,7 @@ from rest_framework.response import Response
 
 from grants.models import (
     KPI,
+    ApiToken,
     Donor,
     DonorReport,
     Expense,
@@ -30,6 +31,7 @@ from grants.services import grant_spent, kpi_summary, report_snapshot
 
 from .access import edit_membership, member_organization_ids
 from .serializers import (
+    ApiTokenSerializer,
     DonorReportSerializer,
     DonorSerializer,
     ExpenseSerializer,
@@ -236,6 +238,41 @@ class ProgramFundingViewSet(OrgScopedViewSet):
                 }
             )
         super().perform_destroy(instance)
+
+
+class ApiTokenViewSet(
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    serializer_class = ApiTokenSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return ApiToken.objects.filter(user=self.request.user)
+
+    def create(self, request: HttpRequest, *args: object, **kwargs: object) -> Response:
+        self.require_account_auth(request)
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token, raw = ApiToken.issue(request.user, serializer.validated_data["name"])
+        data = self.get_serializer(token).data
+        data["token"] = raw
+        return Response(data, status=201)
+
+    def destroy(self, request: HttpRequest, *args: object, **kwargs: object) -> Response:
+        self.require_account_auth(request)
+        return super().destroy(request, *args, **kwargs)
+
+    @staticmethod
+    def require_account_auth(request: HttpRequest) -> None:
+        # A leaked token must not be able to mint replacements that survive its revocation.
+        if isinstance(request.auth, ApiToken):
+            raise PermissionDenied(
+                "Manage API tokens with your password or browser session, not with an API token."
+            )
 
 
 @api_view(["GET"])

@@ -7,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from grants.models import (
     KPI,
+    ApiToken,
     Donor,
     DonorReport,
     Expense,
@@ -90,6 +91,13 @@ class OrganizationSerializer(serializers.ModelSerializer):
         model = Organization
         fields = ["id", "name", "created_at"]
         read_only_fields = fields
+
+
+class ApiTokenSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ApiToken
+        fields = ["id", "name", "prefix", "created_at", "last_used_at"]
+        read_only_fields = ["prefix", "created_at", "last_used_at"]
 
 
 class DonorSerializer(OrganizationOwnedSerializer):
