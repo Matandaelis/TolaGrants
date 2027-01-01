@@ -1,4 +1,5 @@
 .bb/
+.vercel/
 .venv/
 .env*
 *.sqlite3*
@@ -12,3 +13,4 @@ htmlcov/
 .ruff_cache/
 modern/staticfiles/
 .DS_Store
+.vercel

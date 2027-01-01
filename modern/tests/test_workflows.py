@@ -9,6 +9,7 @@ from django.test import Client
 
 from grants.models import (
     KPI,
+    ApiToken,
     Donor,
     DonorReport,
     Expense,
@@ -22,13 +23,25 @@ from grants.services import report_snapshot
 pytestmark = pytest.mark.django_db
 
 
-@pytest.mark.parametrize("path", ["/", "/grants/", "/donors/", "/reports/", "/team/"])
+@pytest.mark.parametrize(
+    "path", ["/", "/grants/", "/donors/", "/reports/", "/team/", "/api-tokens/"]
+)
 def test_login_required(client, path):
     assert client.get(path).status_code == 302
 
 
 @pytest.mark.parametrize(
-    "path", ["/", "/grants/", "/donors/", "/reports/", "/team/", "/grants/new/", "/donors/new/"]
+    "path",
+    [
+        "/",
+        "/grants/",
+        "/donors/",
+        "/reports/",
+        "/team/",
+        "/api-tokens/",
+        "/grants/new/",
+        "/donors/new/",
+    ],
 )
 def test_pages_render(signed_in, path):
     assert signed_in.get(path).status_code == 200
@@ -370,3 +383,40 @@ def test_grant_dates_and_currency_protect_existing_records(signed_in, workspace)
     assert signed_in.post(f"/grants/{grant.pk}/edit/", payload).status_code == 200
     grant.refresh_from_db()
     assert grant.start_date == date(2026, 1, 1)
+
+
+def test_api_token_page_lifecycle(signed_in, workspace, django_user_model):
+    user = workspace[0]
+    empty = signed_in.get("/api-tokens/")
+    assert empty.status_code == 200
+    assert "No tokens yet" in empty.content.decode()
+
+    assert signed_in.post("/api-tokens/", {"name": "   "}).status_code == 200
+    assert ApiToken.objects.count() == 0
+
+    assert signed_in.post("/api-tokens/", {"name": "Monthly import"}).status_code == 302
+    page = signed_in.get("/api-tokens/")
+    html = page.content.decode()
+    raw = page.context["new_token"]
+    token = ApiToken.objects.get(user=user)
+    assert token.name == "Monthly import"
+    assert raw.startswith(f"tola_{token.prefix}_")
+    assert raw in html
+    assert raw not in token.token_hash
+
+    # The secret is revealed once; later visits list only the prefix.
+    later = signed_in.get("/api-tokens/").content.decode()
+    assert raw not in later
+    assert "Monthly import" in later
+    assert f"tola_{token.prefix}" in later
+
+    other = django_user_model.objects.create_user(username="other", password="other-pass-12345")
+    Membership.objects.create(user=other, organization=workspace[1], role="owner")
+    other_client = Client()
+    other_client.force_login(other)
+    assert other_client.post(f"/api-tokens/{token.pk}/revoke/").status_code == 404
+    assert raw not in other_client.get("/api-tokens/").content.decode()
+    assert signed_in.get(f"/api-tokens/{token.pk}/revoke/").status_code == 405
+
+    assert signed_in.post(f"/api-tokens/{token.pk}/revoke/").status_code == 302
+    assert not ApiToken.objects.filter(pk=token.pk).exists()

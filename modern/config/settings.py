@@ -2,6 +2,7 @@
 
 import json
 import os
+import urllib.parse
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -11,13 +12,28 @@ DEBUG = os.getenv("DJANGO_DEBUG", "1") == "1"
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-development-only-do-not-deploy")
 if not DEBUG and (SECRET_KEY == "local-development-only-do-not-deploy" or len(SECRET_KEY) < 50):
     raise ImproperlyConfigured("Set a unique DJANGO_SECRET_KEY of at least 50 characters.")
-ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,testserver").split(",")
+    if host.strip()
+]
+VERCEL_HOSTS = [
+    host
+    for host in (
+        os.getenv("VERCEL_PROJECT_PRODUCTION_URL"),
+        os.getenv("VERCEL_BRANCH_URL"),
+        os.getenv("VERCEL_URL"),
+    )
+    if host and host not in ALLOWED_HOSTS
+]
+ALLOWED_HOSTS.extend(VERCEL_HOSTS)
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "rest_framework",
     "grants",
 ]
 MIDDLEWARE = [
@@ -45,6 +61,26 @@ TEMPLATES = [
     }
 ]
 WSGI_APPLICATION = "config.wsgi.application"
+
+
+def _postgres_config_from_url(url: str) -> dict:
+    parsed = urllib.parse.urlparse(url)
+    options = {
+        key: value
+        for key, value in urllib.parse.parse_qsl(parsed.query)
+        if key in {"sslmode", "channel_binding", "connect_timeout", "target_session_attrs"}
+    }
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": urllib.parse.unquote(parsed.path.lstrip("/")),
+        "USER": urllib.parse.unquote(parsed.username or ""),
+        "PASSWORD": urllib.parse.unquote(parsed.password or ""),
+        "HOST": parsed.hostname or "",
+        "PORT": str(parsed.port or 5432),
+        "OPTIONS": options,
+    }
+
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
@@ -52,7 +88,10 @@ DATABASES = {
         "OPTIONS": {"timeout": 20},
     }
 }
-if os.getenv("POSTGRES_DB"):
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+if DATABASE_URL:
+    DATABASES = {"default": _postgres_config_from_url(DATABASE_URL)}
+elif os.getenv("POSTGRES_DB"):
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -88,6 +127,33 @@ SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_HSTS_PRELOAD = not DEBUG
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = "DENY"
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+for _vercel_host in VERCEL_HOSTS:
+    _origin = f"https://{_vercel_host}"
+    if _origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_origin)
+# Vercel's edge proxy overwrites X-Forwarded-Proto before requests reach Django.
+if os.getenv("VERCEL") or os.getenv("DJANGO_TRUST_PROXY_PROTO") == "1":
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "grants.api.authentication.ApiTokenAuthentication",
+        "rest_framework.authentication.BasicAuthentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 50,
+    "DEFAULT_RENDERER_CLASSES": [
+        "rest_framework.renderers.JSONRenderer",
+        "rest_framework.renderers.BrowsableAPIRenderer",
+    ],
+}
 
 # Organization ID -> feed name -> approved program IDs and server-side credentials.
 

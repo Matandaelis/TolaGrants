@@ -15,6 +15,8 @@ urlpatterns = [
         "results/<int:pk>/edit/", views.entry_edit, {"kind": "observation"}, name="observation_edit"
     ),
     path("expenses/<int:pk>/edit/", views.entry_edit, {"kind": "expense"}, name="expense_edit"),
+    path("api-tokens/", views.api_tokens, name="api_tokens"),
+    path("api-tokens/<int:pk>/revoke/", views.api_token_revoke, name="api_token_revoke"),
     path("team/", views.team, name="team"),
     path("team/<int:pk>/remove/", views.member_remove, name="member_remove"),
     path("", views.dashboard, name="dashboard"),

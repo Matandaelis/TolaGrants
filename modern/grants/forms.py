@@ -72,6 +72,16 @@ class ReportForm(StyledForm):
         fields = ["title", "period_start", "period_end", "due_date", "narrative"]
 
 
+class ApiTokenForm(forms.Form):
+    name = forms.CharField(
+        max_length=100,
+        label="Token name",
+        widget=forms.TextInput(
+            attrs={"placeholder": "e.g. Monthly report import", "autocomplete": "off"}
+        ),
+    )
+
+
 class TeamMemberForm(UserCreationForm):
     role = forms.ChoiceField(choices=Membership.ROLES, initial="editor")
 
