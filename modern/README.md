@@ -56,7 +56,25 @@ Vercel deploys the app from `modern/` with zero configuration: it reads `pyproje
 
 Build from the repository root using `docker build -t tola-grants modern`. Mount a writable `/data` volume for SQLite and pass the production environment. Run migrations and collectstatic before starting the service. Production TLS, backups, mail delivery, password-reset email configuration and public hosting are deployment responsibilities; this guide covers local setup.
 
-HTMX 2.0.11 is vendored under its BSD 2-Clause license. The core application has only Django, WhiteNoise, Gunicorn and psycopg as direct runtime dependencies.
+HTMX 2.0.11 is vendored under its BSD 2-Clause license. The core application has only Django, Django REST Framework, WhiteNoise, Gunicorn and psycopg as direct runtime dependencies.
+
+## REST API
+
+A JSON API is available under `/api/` for every organization-scoped record:
+
+| Endpoint | Methods |
+| --- | --- |
+| `/api/me/` | GET current user and organization roles |
+| `/api/organizations/` | GET |
+| `/api/donors/` | GET, POST, PUT, PATCH, DELETE |
+| `/api/grants/` | GET, POST, PUT, PATCH, DELETE; `GET /api/grants/<id>/summary/` adds spend and KPI progress |
+| `/api/kpis/` | GET, POST, PUT, PATCH, DELETE |
+| `/api/observations/` | GET, POST, PUT, PATCH, DELETE |
+| `/api/expenses/` | GET, POST, PUT, PATCH, DELETE |
+| `/api/reports/` | GET, POST, PUT, PATCH, DELETE; `GET /api/reports/<id>/data/` returns the report figures, `POST /api/reports/<id>/finalize/` locks them |
+| `/api/programs/` | GET, POST, PUT, PATCH, DELETE |
+
+Authenticate with HTTP Basic (`curl -u user:password https://…/api/grants/`) or with the existing browser session cookie (include `X-CSRFToken` on unsafe methods). Lists are paginated (50 per page) and support `?organization=`, `?grant=`, `?kpi=`, `?status=`, `?finalized=true|false` and `?q=` filters where relevant. Records are limited to organizations the caller belongs to: viewers can read and export, while owners and editors can write. Creating a record requires the `organization` (or parent `grant`/`kpi`) the caller may edit; writes run the same model validation as the HTML forms, `created_by` is set by the server, parent links and organization cannot be changed after creation, and finalized reports are read-only. The API root at `/api/` lists all endpoints.
 
 ## Programs
 
