@@ -78,6 +78,109 @@ A JSON API is available under `/api/` for every organization-scoped record:
 
 Authenticate with HTTP Basic (`curl -u user:password https://…/api/grants/`), with a personal API token (`Authorization: Bearer tola_…`, sent as `curl -H "Authorization: Bearer $TOKEN" https://…/api/grants/`), or with the existing browser session cookie (include `X-CSRFToken` on unsafe methods). Create tokens with `POST /api/tokens/` while signed in (or over Basic auth): only a SHA-256 hash is stored, `prefix` identifies the token in listings, and `last_used_at` is updated at most once a minute. Tokens act with the owner's memberships and role, stop working when revoked or when the user is deactivated, and cannot themselves create or revoke tokens — those actions require a password or browser session so a leaked token cannot outlive its revocation. Lists are paginated (50 per page) and support `?organization=`, `?grant=`, `?kpi=`, `?program=`, `?status=`, `?finalized=true|false` and `?q=` filters where relevant. Records are limited to organizations the caller belongs to: viewers can read and export, while owners and editors can write. Creating a record requires the `organization` (or parent `grant`/`kpi`) the caller may edit; writes run the same model validation as the HTML forms, `created_by` is set by the server, parent links and organization cannot be changed after creation, and finalized reports are read-only. Program funding grants must be in the same workspace and currency as the program, each grant can fund a program once, and the only funding grant for a donor that has scheduled program reports cannot be unlinked. The API root at `/api/` lists all endpoints. Signed-in members manage their own tokens on the **API tokens** page (`/api-tokens/`, linked in the sidebar): create a token by name, copy the secret while it is shown once, and revoke any token later.
 
+### API token examples
+
+Create a token with your password (or browser session) and copy the secret from
+the response — it is shown only once:
+
+```bash
+curl -u alice@example.org:your-password \
+  -X POST https://tolagrants.vercel.app/api/tokens/ \
+  -H "Content-Type: application/json" \
+  -d '{"name": "Quarterly report export"}'
+```
+
+```json
+{
+  "id": 4,
+  "name": "Quarterly report export",
+  "prefix": "0a7d67a5",
+  "created_at": "2027-01-01T06:12:06.699662Z",
+  "last_used_at": null,
+  "token": "tola_0a7d67a5_..."
+}
+```
+
+Export the token for the examples below. It works in place of your password on
+every endpoint except `/api/tokens/`:
+
+```bash
+export TOLA_TOKEN="tola_0a7d67a5_..."
+export TOLA_API="https://tolagrants.vercel.app"
+```
+
+Read who you are and which workspaces and roles you have:
+
+```bash
+curl -H "Authorization: Bearer $TOLA_TOKEN" "$TOLA_API/api/me/"
+```
+
+List records with a filter. Lists are paginated 50 per page and return `count`,
+`next`, `previous` and `results`:
+
+```bash
+curl -H "Authorization: Bearer $TOLA_TOKEN" "$TOLA_API/api/grants/?q=water"
+```
+
+Create a donor and a grant in one of your workspaces (use the `organization`
+id from `/api/me/`):
+
+```bash
+curl -H "Authorization: Bearer $TOLA_TOKEN" -H "Content-Type: application/json" \
+  -X POST "$TOLA_API/api/donors/" \
+  -d '{"organization": 1, "name": "River Trust", "email": "grants@rivertrust.org"}'
+
+curl -H "Authorization: Bearer $TOLA_TOKEN" -H "Content-Type: application/json" \
+  -X POST "$TOLA_API/api/grants/" \
+  -d '{"organization": 1, "donor": 1, "title": "Clean water programme", "reference": "RT-2027-01", "amount": "25000.00", "currency": "GBP", "start_date": "2027-01-01", "end_date": "2027-12-31"}'
+```
+
+Update or delete a record by id. Viewer tokens can read, but writes return 403:
+
+```bash
+curl -H "Authorization: Bearer $TOLA_TOKEN" -H "Content-Type: application/json" \
+  -X PATCH "$TOLA_API/api/grants/1/" -d '{"description": "Phase two approved"}'
+
+curl -H "Authorization: Bearer $TOLA_TOKEN" -X DELETE "$TOLA_API/api/grants/1/"
+```
+
+Fetch a grant's spend and KPI summary, or a report's figures:
+
+```bash
+curl -H "Authorization: Bearer $TOLA_TOKEN" "$TOLA_API/api/grants/1/summary/"
+curl -H "Authorization: Bearer $TOLA_TOKEN" "$TOLA_API/api/reports/1/data/"
+```
+
+A Python script using only the standard library, following pagination:
+
+```python
+import json
+import os
+import urllib.request
+
+api = os.environ.get("TOLA_API", "https://tolagrants.vercel.app")
+headers = {"Authorization": f"Bearer {os.environ['TOLA_TOKEN']}"}
+
+url = f"{api}/api/grants/"
+while url:
+    request = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(request) as response:
+        page = json.load(response)
+    for grant in page["results"]:
+        print(grant["id"], grant["title"])
+    url = page["next"]
+```
+
+Revoke a token with your password or browser session. A token cannot create or
+revoke tokens, so a leaked token cannot replace itself after you revoke it:
+
+```bash
+curl -u alice@example.org:your-password -X DELETE "$TOLA_API/api/tokens/4/"
+```
+
+The same management is available in the browser on the **API tokens** page at
+`/api-tokens/`.
+
 ## Programs
 
 Open Programs → New program. Set the budget and dates, then link funding grants
