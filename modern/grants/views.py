@@ -24,7 +24,7 @@ from .forms import (
     OrganizationForm,
     ReportForm,
 )
-from .models import KPI, Donor, DonorReport, Expense, Grant, Membership, Observation
+from .models import KPI, ApiToken, Donor, DonorReport, Expense, Grant, Membership, Observation
 from .services import grant_spent, kpi_summary, report_snapshot
 
 
@@ -521,3 +521,34 @@ def entry_edit(request: HttpRequest, pk: int, kind: str) -> HttpResponse:
     return render(
         request, "grants/form.html", context(request, form=form, title=title, grant=grant)
     )
+
+
+@workspace
+def api_tokens(request: HttpRequest) -> HttpResponse:
+    from .forms import ApiTokenForm
+
+    form = ApiTokenForm(request.POST or None)
+    if request.method == "POST" and form.is_valid():
+        _token, raw = ApiToken.issue(request.user, form.cleaned_data["name"])
+        # Flash the secret through the session so the redirect shows it exactly once.
+        request.session["new_api_token"] = raw
+        return redirect("api_tokens")
+    return render(
+        request,
+        "grants/tokens.html",
+        context(
+            request,
+            form=form,
+            tokens=ApiToken.objects.filter(user=request.user),
+            new_token=request.session.pop("new_api_token", ""),
+        ),
+    )
+
+
+@workspace
+@require_POST
+def api_token_revoke(request: HttpRequest, pk: int) -> HttpResponse:
+    token = get_object_or_404(ApiToken, pk=pk, user=request.user)
+    token.delete()
+    messages.success(request, f"Token “{token.name}” revoked.")
+    return redirect("api_tokens")
